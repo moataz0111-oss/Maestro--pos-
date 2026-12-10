@@ -127,3 +127,8 @@ See `/app/memory/test_credentials.md`
 ## 2026-06: Fix — POS delivery orders showed the "طلب جديد وارد" popup
 - Cause: after the 422 fix on POST /order-notifications, notifications from POS orders started saving with type new_order_cashier, the same type IncomingOrderCall uses for customer-app orders.
 - Fix: POS cashier notifications are now type pos_order_cashier, source pos, is_read True. A startup migration re-tags old POS ones (id suffix _cashier). Customer-app notifications (uuid ids) are unchanged. Verified with curl.
+
+## 2026-06: Promo videos (MaestroEGP)
+- 4 videos of about 67s each (Iraqi and Egyptian, 9:16 and 16:9), made with fal Veo 3.1 fast (Universal Key) plus real app screenshots and a logo watermark/end card. Scripts are in /app/promo (gen.py, assemble.py, shots.py).
+- Temporarily served from frontend/public/promo/*.mp4 (≈64MB). DELETE them after the user downloads, so they don't bloat the production build.
+- Universal Key ran out of balance at clip 31/32. iq 9:16 scene 1 is a letterboxed copy of the 16:9 clip.
