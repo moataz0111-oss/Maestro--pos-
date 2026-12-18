@@ -1,7 +1,7 @@
 import sys, json, os, requests, concurrent.futures as cf
 from fal import submit, wait
 
-IMG = {"9:16": "https://static.prod-images.emergentagent.com/jobs/b0761fae-24db-4067-af5a-e82236cd7ddd/images/45fba5a85a0ddf0075a9b55ffd4b19326d69491a4ec37014db366ffc80736a09.jpeg",
+IMG = {"9:16": "https://static.prod-images.emergentagent.com/jobs/b0761fae-24db-4067-af5a-e82236cd7ddd/images/20122223dcc6f23b187a1cd60c041e741aedce0f60d52fc26104f23cfb081756.jpeg",
        "16:9": "https://static.prod-images.emergentagent.com/jobs/b0761fae-24db-4067-af5a-e82236cd7ddd/images/fa996096f0b959b48345124190e43b37e82123417be8f0158a0eb97506160ab5.jpeg"}
 
 LINES = {
@@ -60,12 +60,13 @@ def job(kind, lang, idx, ar):
 
 
 def run(kind, lang, idx, ar):
-    out = f"/app/promo/clips3/{kind}_{lang}_{ar.replace(':','x')}_{idx}.mp4"
+    out = f"/app/promo/clips4/{kind}_{lang}_{ar.replace(':','x')}_{idx}.mp4"
     if os.path.exists(out):
         return out
     ep, payload = job(kind, lang, idx, ar)
     res = wait(submit(ep, payload))
-    os.makedirs("/app/promo/clips3", exist_ok=True)
+    os.makedirs("/app/promo/clips4", exist_ok=True)
+    print("URL", res["video"]["url"], flush=True)
     with open(out, "wb") as f:
         f.write(requests.get(res["video"]["url"], timeout=300).content)
     return out
