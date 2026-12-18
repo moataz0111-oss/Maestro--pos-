@@ -146,3 +146,5 @@ See `/app/memory/test_credentials.md`
   - Baileys 6.7.16 → 7.2.4 (ESM, dynamic import), assertSessions(force=false), onWhatsApp jid used, history sync not disabled. This fixes `bad-request` for new contacts.
   - PhoneCountryInput now has a world country list and auto-fixes stored numbers without a code.
 - Promo video v2 paused by user (clips2/ has 22/24 presenter clips; missing eg_16x9_6, eg_16x9_7; assemble2.py ready).
+- 2026-12-18 (b): update_tenant now repairs a stale slug on ANY save. If the slug no longer matches the current latin name (tenants renamed before the fix), it is regenerated. The old slug is kept in old_slugs, and the owner username follows the new slug.
+- Promo v3 (new concept: 3AM call → cracked concrete pillar → collapse → Maestro). Presenter images use the user's face swapped onto the same suit/studio (gen3.py IMG). Blocked on Universal Key balance; nothing generated yet.

@@ -913,6 +913,12 @@ async def update_tenant(tenant_id: str, updates: dict, background_tasks: Backgro
         # نافذة التعديل تُعيد الاسم الإنجليزي القديم كما هو — يتبع الاسم الجديد
         update_data["name_en"] = update_data["name"].strip()
     _new_name = (update_data.get("name") if _name_changed else update_data.get("name_en") if _en_changed else "") or ""
+    # الاسم لم يتغير الآن لكن الرابط ما زال من اسم قديم (عملاء عُدّلت أسماؤهم سابقاً) → يُصحَّح عند أي حفظ
+    if not _new_name.strip():
+        _cur = (update_data.get("name") or tenant.get("name") or "").strip()
+        _cur_slug = re.sub(r"[^a-z0-9]+", "-", _cur.lower()).strip("-")
+        if _cur_slug and not re.match(rf"^{re.escape(_cur_slug)}(-\d+)?$", tenant.get("slug") or ""):
+            _new_name = _cur
     if _new_name.strip():
         import re as _re_slug
         _slug = _re_slug.sub(r"[^a-z0-9]+", "-", _new_name.lower()).strip("-")
