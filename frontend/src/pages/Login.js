@@ -241,7 +241,7 @@ export default function Login() {
 
     // التحقق إذا كان البريد الإلكتروني للمالك
     const ownerEmails = ['owner@maestroegp.com'];
-    if (ownerEmails.includes(email.toLowerCase())) {
+    if (ownerEmails.includes(email.trim().toLowerCase())) {
       // التحقق من وجود المفتاح السري
       if (!ownerSecretKey) {
         setError(t('يرجى إدخال المفتاح السري'));

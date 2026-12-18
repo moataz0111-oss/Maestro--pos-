@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Input } from './ui/input';
 
 // الدول الأكثر استخداماً أولاً ثم باقي دول العالم — الاسم والعلم يُولَّدان من رمز الدولة
@@ -49,7 +49,14 @@ const build = (dial, local) => {
 };
 
 export default function PhoneCountryInput({ value, onChange, placeholder = '7xxxxxxxx', testId = 'phone-input' }) {
-  const { dial, local } = useMemo(() => parseValue(value), [value]);
+  const parsed = useMemo(() => parseValue(value), [value]);
+  const local = parsed.local;
+  // الدولة المختارة تُحفظ محلياً حتى لو كان الرقم فارغاً (وإلا تعود للعراق عند اختيار الدولة قبل كتابة الرقم)
+  const [picked, setPicked] = useState(null); // "dial|code"
+  const pickedDial = picked ? picked.split('|')[0] : null;
+  const dial = (pickedDial && (!local || pickedDial === parsed.dial)) ? pickedDial : parsed.dial;
+  const selectValue = (picked && pickedDial === dial) ? picked
+    : dial + '|' + (COUNTRY_CODES.find((c) => c.dial === dial) || {}).code;
 
   // رقم قديم محفوظ بلا رمز دولة → يُصحَّح تلقائياً ليُحفظ بالصيغة الدولية
   useEffect(() => {
@@ -60,8 +67,8 @@ export default function PhoneCountryInput({ value, onChange, placeholder = '7xxx
   return (
     <div className="flex gap-2" dir="ltr">
       <select
-        value={dial + '|' + (COUNTRY_CODES.find((c) => c.dial === dial) || {}).code}
-        onChange={(e) => onChange(build(e.target.value.split('|')[0], local))}
+        value={selectValue}
+        onChange={(e) => { setPicked(e.target.value); onChange(build(e.target.value.split('|')[0], local)); }}
         className="w-[130px] shrink-0 rounded-md bg-background border border-input text-foreground text-sm px-2 py-2 focus:outline-none focus:ring-1 focus:ring-ring"
         data-testid={`${testId}-country`}
       >

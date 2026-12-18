@@ -1,0 +1,46 @@
+{
+  "summary": "Tested the Super Admin tenant edit flow, tenant owner login, Settings > Users create/edit with password changes, phone country input, the login error message and admin/super-admin regression. Backend: 9/9 pytest tests pass. UI: super admin login -> edit tenant (161 countries with Arabic names; 07823388333 with +964 saved as +9647823388333; Latin rename updates name + slug; new owner password) -> success toast; row shows /sunset-grill-337. Owner login with UPPERCASE email + spaces and the new password works at once; the old password is rejected with 'بيانات الدخول غير صحيحة'. Settings > Users: create user + 3 edits in a row (name + new password) all showed a success toast; the latest password works and the previous one is rejected. Found and FIXED a PhoneCountryInput bug (choosing a country before typing the number reset it to +964). Found 1 open backend bug: the slug does not follow a rename when the tenant has name_en set (this matches the user's '/graffiti-burger' report).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "PUT /api/super-admin/tenants/{id}", "issue": "The slug and the English name stay old after a rename when the tenant already has name_en. The edit dialog only has a 'name' field but sends the old name_en back unchanged. The backend builds the slug from `name_en or name`, so the slug comes from the old name_en and never changes. Reproduced: name_en='Graffiti Stale', then PUT {name:'Brand New Name', name_en:'Graffiti Stale'} -> slug stays 'graffiti-stale'. This is very likely the cause of the user's '/graffiti-burger' report.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/super-admin/login", "issue": "Finds the user with an exact, case-sensitive email (does not use find_user_by_login) and compares the secret key without constant-time compare. The frontend's owner check also does not trim, so ' owner@maestroegp.com ' goes to /auth/login and gets a 403 'secret key required' error."},
+      {"endpoint": "PUT /api/users/{id}", "issue": "Duplicate-email check is an exact match, so an old mixed-case email in the database can be duplicated. Sending email '' (user with no email) saves email as an empty string. The password is .strip()'d on save but not at login, so a password with leading/trailing spaces would never match."},
+      {"endpoint": "_phone_to_e164", "issue": "The backend prefix map has only 14 countries; any other default_country falls back to +964. Not a problem today because the frontend always sends full +E.164, but local numbers sent by other clients may be stored with the wrong code."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PhoneCountryInput", "issue": "FIXED BY TESTER: choosing a country while the number field was empty called onChange(''), so the component re-parsed and jumped back to +964. Result: a Saudi number typed after picking +966 was saved as +964501234567. Fix: the chosen country is now kept in local state (`picked`). Re-tested: +966 stays selected and the number saves as +966501234567, both in the new-user and edit-user dialogs.", "selector": "[data-testid=new-user-phone-country]", "priority": "HIGH"},
+      {"component": "SuperAdmin updateTenant", "issue": "Success toast 'تم تحديث بيانات العميل بنجاح' shows twice after one save.", "selector": "[data-sonner-toast]", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Tenant rename -> slug", "issue": "The edit dialog has no name_en field but sends the stale name_en, so the slug does not follow a renamed 'name' (see backend critical issue).", "affected_selectors": ["Edit tenant dialog name input"]}
+    ],
+    "design_issues": [
+      {"screen": "Super Admin dashboard", "issues": ["Several stat values and section titles (e.g., the 'إجمالي العملاء' value, the tenant name in the row) are near-invisible: dark text on a dark navy background.", "The subscription end date uses the browser's native date picker (mm/dd/yyyy) instead of the shadcn calendar."]},
+      {"screen": "Login page", "issues": ["At 1920px width the background image leaves an ~80px dark strip on the left."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter337_tenant_user_login.py", "/app/test_reports/pytest/iter337.xml"],
+  "action_items": [
+    "Fix update_tenant slug logic: base the slug on the field that actually changed (e.g., compare update name vs tenant.name and name_en vs tenant.name_en separately), or add a name_en input to the edit dialog / stop sending the unchanged name_en.",
+    "Show the success toast only once in SuperAdmin updateTenant.",
+    "Make /super-admin/login use a case-insensitive, trimmed email lookup, and trim the email in Login.js before the owner check.",
+    "Improve text contrast on the Super Admin dashboard cards and tenant rows."
+  ],
+  "critical_code_review_comments": [
+    "update_tenant: `_new_name = name_en or name`. The UI always sends the stored name_en, so a rename of 'name' is ignored for the slug whenever name_en exists.",
+    "update_user: `_project_admin_guard` is called twice (before and after the 404 check). The first call runs with user=None.",
+    "record_login_fail permanently bans the IP after MAX_LOGIN_FAILS (the owner IP is exempt). The lockout could not be verified because the test IP was saved as an owner IP after the super admin login. Customers behind a shared network/NAT can be locked out permanently.",
+    "PhoneCountryInput: dial codes shared by several countries (+1 US/CA/DO/JM, +7 RU/KZ) always show the first match when a saved number is loaded."
+  ],
+  "updated_files": ["/app/frontend/src/components/PhoneCountryInput.js", "/app/backend/tests/test_iter337_tenant_user_login.py"],
+  "success_rate": {"backend": "100% (9/9 pytest) - 1 untested-by-main-agent bug found (name_en slug)", "frontend": "95% - all requested flows pass after the PhoneCountryInput fix"},
+  "seed_data_creation": "Created TEST tenants 'TEST_UI Tenant 337' (59d76af4...) and the pytest tenant (eb7e1795...), plus TEST users under them. All were permanently deleted by id at the end. The pytest fixture now creates and permanently deletes its own tenant. admin@maestroegp.com was not modified.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run `pytest backend/tests/test_iter337_tenant_user_login.py`. The super admin UI login needs [data-testid=owner-secret-key]. Tenant edit button: button[title='تعديل'] in the tenant card. Users tab: text 'المستخدمين'. Edit user: first button in the row, then edit-user-fullname / edit-user-password / edit-user-save-btn. Phone selects use the value format '+966|SA'. 2FA is disabled. Test for the name_en slug bug: set name_en through the API, then rename through the UI.",
+  "rca of the issue": "Slug not following a rename: SuperAdmin.js openEditTenant loads tenant.name_en into the form, and updateTenant always sends it back. Backend update_tenant computes _new_name = update_data.name_en or update_data.name, so the unchanged name_en wins and the slug stays old (e.g. 'graffiti-burger'). Phone country reset: PhoneCountryInput.build() returns '' when the number is empty, so selecting a country first caused onChange(''), parseValue('') returned the default +964, and the chosen country was lost. Fixed by keeping the chosen country in local state."
+}

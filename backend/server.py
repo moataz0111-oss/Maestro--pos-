@@ -4845,8 +4845,10 @@ async def update_user(user_id: str, update: UserUpdate, current_user: dict = Dep
     
     await _project_admin_guard(current_user, user)
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
-    if update_data.get("email"):
-        update_data["email"] = str(update_data["email"]).strip().lower()
+    if "email" in update_data:
+        update_data["email"] = str(update_data["email"] or "").strip().lower()
+        if not update_data["email"]:
+            update_data.pop("email")
     if update_data.get("username"):
         update_data["username"] = update_data["username"].strip()
     if "phone" in update_data:
@@ -4983,7 +4985,7 @@ async def update_user(user_id: str, update: UserUpdate, current_user: dict = Dep
     
     # التحقق من عدم تكرار البريد الإلكتروني أو اسم المستخدم
     if update_data.get("email"):
-        existing = await db.users.find_one({"email": update_data["email"], "id": {"$ne": user_id}})
+        existing = await db.users.find_one({"email": {"$regex": f"^\\s*{re.escape(update_data['email'])}\\s*$", "$options": "i"}, "id": {"$ne": user_id}})
         if existing:
             raise HTTPException(status_code=400, detail="البريد الإلكتروني مستخدم بالفعل")
     
@@ -4994,8 +4996,8 @@ async def update_user(user_id: str, update: UserUpdate, current_user: dict = Dep
     
     if update_data:
         # 🔑 لو password ضمن التعديل → حدّث password_hash و password_vault معه
-        plain_pw = (update_data.pop("password", None) or "").strip()
-        if plain_pw:
+        plain_pw = update_data.pop("password", None) or ""
+        if plain_pw.strip():
             validate_password_strength(plain_pw)
             _h = hash_password(plain_pw)
             update_data.update({"password": _h, "password_hash": _h,

@@ -41,17 +41,19 @@ class SuperAdminLoginRequest(BaseModel):
 async def super_admin_login(request: SuperAdminLoginRequest, http_request: Request):
     """تسجيل دخول Super Admin - محمي ضد التخمين"""
     _ip = _client_ip(http_request)
-    _lockkey = f"salogin:{_ip}:{request.email}"
+    request.email = (request.email or "").strip()
+    _lockkey = f"salogin:{_ip}:{request.email.lower()}"
     await check_login_lock(_lockkey)
-    user = await db.users.find_one({"email": request.email, "role": UserRole.SUPER_ADMIN})
+    user = await db.users.find_one({"email": {"$regex": f"^\\s*{re.escape(request.email)}\\s*$", "$options": "i"}, "role": UserRole.SUPER_ADMIN})
     if not user:
         await record_login_fail(_lockkey, ip=_ip, request=http_request)
         await record_audit("superadmin.login.failed", http_request, details={"email": request.email, "reason": "not_found"}, status=401)
         raise HTTPException(status_code=401, detail="بيانات الدخول غير صحيحة")
     
     # التحقق من المفتاح السري (من قاعدة البيانات أو القيمة الافتراضية)
+    import hmac as _hmac
     stored_secret = user.get("secret_key") or user.get("super_admin_secret") or SUPER_ADMIN_SECRET
-    if request.secret_key != stored_secret:
+    if not _hmac.compare_digest(str(request.secret_key or "").strip(), str(stored_secret)):
         await record_login_fail(_lockkey, ip=_ip, request=http_request)
         await record_audit("superadmin.login.failed", http_request, user=user, details={"reason": "bad_secret"}, status=403)
         raise HTTPException(status_code=403, detail="بيانات الدخول غير صحيحة")
@@ -904,11 +906,20 @@ async def update_tenant(tenant_id: str, updates: dict, background_tasks: Backgro
     if update_data.get("subscription_end"):
         update_data["expires_at"] = update_data["subscription_end"]
     # الرابط المختصر يتبع الاسم الجديد (الرابط القديم يبقى محفوظاً)
-    _new_name = (update_data.get("name_en") or update_data.get("name") or "").strip()
-    if _new_name and _new_name != (tenant.get("name_en") or tenant.get("name")):
+    _name_changed = bool(update_data.get("name")) and update_data["name"].strip() != (tenant.get("name") or "").strip()
+    _old_en = (tenant.get("name_en") or tenant.get("name") or "").strip()
+    _en_changed = bool(update_data.get("name_en")) and update_data["name_en"].strip() not in (_old_en, (tenant.get("name_en") or "").strip())
+    if _name_changed and not _en_changed and update_data.get("name_en"):
+        # نافذة التعديل تُعيد الاسم الإنجليزي القديم كما هو — يتبع الاسم الجديد
+        update_data["name_en"] = update_data["name"].strip()
+    _new_name = (update_data.get("name") if _name_changed else update_data.get("name_en") if _en_changed else "") or ""
+    if _new_name.strip():
         import re as _re_slug
         _slug = _re_slug.sub(r"[^a-z0-9]+", "-", _new_name.lower()).strip("-")
-        if _slug and _slug != tenant.get("slug") and not await db.tenants.find_one({"slug": _slug, "id": {"$ne": tenant_id}}):
+        _base, _n = _slug, 2
+        while _slug and await db.tenants.find_one({"slug": _slug, "id": {"$ne": tenant_id}}):
+            _slug, _n = f"{_base}-{_n}", _n + 1
+        if _slug and _slug != tenant.get("slug"):
             update_data["slug"] = _slug
             await db.tenants.update_one({"id": tenant_id}, {"$addToSet": {"old_slugs": tenant.get("slug")}})
 

@@ -132,3 +132,17 @@ See `/app/memory/test_credentials.md`
 - 4 videos of about 67s each (Iraqi and Egyptian, 9:16 and 16:9), made with fal Veo 3.1 fast (Universal Key) plus real app screenshots and a logo watermark/end card. Scripts are in /app/promo (gen.py, assemble.py, shots.py).
 - Temporarily served from frontend/public/promo/*.mp4 (≈64MB). DELETE them after the user downloads, so they don't bloat the production build.
 - Universal Key ran out of balance at clip 31/32. iq 9:16 scene 1 is a letterboxed copy of the 16:9 clip.
+
+## 2026-12-18: Login after tenant/user edit + WhatsApp to new numbers (iteration_337)
+- Root causes:
+  - Login read `password_hash` first, while tenant/user edits only updated `password` → new password rejected. Login now prefers `password`, and all edits write both.
+  - Settings user edit changed the password through reset-password; with 2FA ON that returns 202 (OTP), which was ignored. The edit now sends the password in PUT /users/{id}, and reset-password prompts for the OTP.
+  - The welcome option overwrote the typed owner password with a temp one.
+  - Email was case/space sensitive. Login now also accepts the username.
+  - Changing subscription_end now updates expires_at too; login uses the later of the two (tenant_expiry).
+  - Tenant name change now updates the slug (unique `-2` suffix, old slug kept in old_slugs; menu_slug untouched), owner username and name_en.
+- WhatsApp:
+  - A number without a country code was sent as +7… → `_phone_to_e164` and `whatsapp_free.normalize_phone` default to +964.
+  - Baileys 6.7.16 → 7.2.4 (ESM, dynamic import), assertSessions(force=false), onWhatsApp jid used, history sync not disabled. This fixes `bad-request` for new contacts.
+  - PhoneCountryInput now has a world country list and auto-fixes stored numbers without a code.
+- Promo video v2 paused by user (clips2/ has 22/24 presenter clips; missing eg_16x9_6, eg_16x9_7; assemble2.py ready).

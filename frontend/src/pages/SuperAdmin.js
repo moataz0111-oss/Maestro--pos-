@@ -2024,9 +2024,9 @@ export default function SuperAdmin() {
       await axios.put(`${API}/super-admin/tenants/${selectedTenant.id}`, updateData);
       
       if (editTenantForm.send_welcome_email) {
-        toast.success(t('تم تحديث البيانات وإرسال البريد الإلكتروني'));
+        toast.success(t('تم تحديث البيانات وإرسال البريد الإلكتروني'), { id: 'tenant-updated' });
       } else {
-        toast.success(t('تم تحديث بيانات العميل بنجاح'));
+        toast.success(t('تم تحديث بيانات العميل بنجاح'), { id: 'tenant-updated' });
       }
       
       setShowEditTenant(false);
@@ -2970,7 +2970,7 @@ export default function SuperAdmin() {
         <div className={`w-3 h-3 rounded-full ${tenant.is_active ? 'bg-green-500' : 'bg-red-500'}`} />
         <div>
           <div className="flex items-center gap-2">
-            <h3 className="font-bold">{lang === 'en' ? (tenant.name_en || tenant.name || tenant.slug || t('بدون اسم')) : (tenant.name || tenant.name_en || tenant.slug || t('بدون اسم'))}</h3>
+            <h3 className="font-bold text-white" data-testid={`tenant-row-name-${tenant.id}`}>{lang === 'en' ? (tenant.name_en || tenant.name || tenant.slug || t('بدون اسم')) : (tenant.name || tenant.name_en || tenant.slug || t('بدون اسم'))}</h3>
             {isDemo && (
               <Badge className="bg-yellow-500/20 text-yellow-400 text-xs">
                 {t('تجريبي')}
