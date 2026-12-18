@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 from pydantic import BaseModel
 import uuid
 import os
+import re
 import bcrypt
 import asyncio
 import logging
@@ -177,7 +178,10 @@ async def create_tenant(tenant: TenantCreate, background_tasks: BackgroundTasks,
         raise HTTPException(status_code=400, detail="الرابط المختصر مستخدم")
     
     # التحقق من عدم وجود البريد
-    email_exists = await db.users.find_one({"email": tenant.owner_email})
+    tenant.owner_email = str(tenant.owner_email).strip().lower()
+    if (tenant.owner_phone or "").strip():
+        tenant.owner_phone = await _phone_to_e164(tenant.owner_phone)
+    email_exists = await db.users.find_one({"email": {"$regex": f"^\\s*{re.escape(tenant.owner_email)}\\s*$", "$options": "i"}})
     if email_exists:
         raise HTTPException(status_code=400, detail="البريد الإلكتروني مستخدم")
     
@@ -890,36 +894,46 @@ async def update_tenant(tenant_id: str, updates: dict, background_tasks: Backgro
         "max_users_per_branch", "max_admins_per_project",
     ]
     update_data = {k: v for k, v in updates.items() if k in allowed_updates}
-    
-    # 🔑 كلمة مرور المالك — لو أرسلها super_admin في form التعديل، نحدّثها في user + vault
-    #     نستهدف المالك الفعلي (المطابق لـ tenant.owner_email أو أقدم admin) — ليس أي admin آخر
+    if update_data.get("owner_email"):
+        update_data["owner_email"] = str(update_data["owner_email"]).strip().lower()
+        updates["owner_email"] = update_data["owner_email"]
+    if update_data.get("owner_phone"):
+        update_data["owner_phone"] = await _phone_to_e164(update_data["owner_phone"])
+        updates["owner_phone"] = update_data["owner_phone"]
+    # تاريخ انتهاء الاشتراك المُعدَّل يسري على الدخول فوراً
+    if update_data.get("subscription_end"):
+        update_data["expires_at"] = update_data["subscription_end"]
+    # الرابط المختصر يتبع الاسم الجديد (الرابط القديم يبقى محفوظاً)
+    _new_name = (update_data.get("name_en") or update_data.get("name") or "").strip()
+    if _new_name and _new_name != (tenant.get("name_en") or tenant.get("name")):
+        import re as _re_slug
+        _slug = _re_slug.sub(r"[^a-z0-9]+", "-", _new_name.lower()).strip("-")
+        if _slug and _slug != tenant.get("slug") and not await db.tenants.find_one({"slug": _slug, "id": {"$ne": tenant_id}}):
+            update_data["slug"] = _slug
+            await db.tenants.update_one({"id": tenant_id}, {"$addToSet": {"old_slugs": tenant.get("slug")}})
+
+    # 👤 المالك الفعلي (المطابق لـ owner_email أو أقدم admin) — تُطبَّق عليه كل التعديلات
+    owner_query = {"tenant_id": tenant_id, "role": UserRole.ADMIN}
+    if tenant.get("owner_email"):
+        owner_query["email"] = {"$regex": f"^\\s*{re.escape(tenant['owner_email'].strip())}\\s*$", "$options": "i"}
+    target_admin = await db.users.find_one(owner_query, {"_id": 0, "id": 1, "email": 1})
+    if not target_admin:
+        _list = await db.users.find({"tenant_id": tenant_id, "role": UserRole.ADMIN}, {"_id": 0, "id": 1, "email": 1}).sort("created_at", 1).limit(1).to_list(1)
+        target_admin = _list[0] if _list else None
+
     new_owner_password = (updates.get("owner_password") or updates.get("password") or "").strip()
-    if new_owner_password:
-        # اعثر على المالك الحقيقي بنفس منطق زر الترحيب
-        tenant_doc = await db.tenants.find_one({"id": tenant_id}, {"_id": 0, "owner_email": 1})
-        _owner_email = (tenant_doc or {}).get("owner_email") or updates.get("owner_email")
-        owner_query = {"tenant_id": tenant_id, "role": UserRole.ADMIN}
-        if _owner_email:
-            owner_query["email"] = _owner_email
-        target_admin = await db.users.find_one(owner_query, {"_id": 0, "id": 1})
-        if not target_admin:
-            # fallback: أقدم admin في التينانت
-            _cursor = db.users.find(
-                {"tenant_id": tenant_id, "role": UserRole.ADMIN},
-                {"_id": 0, "id": 1}
-            ).sort("created_at", 1).limit(1)
-            _list = [u async for u in _cursor]
-            target_admin = _list[0] if _list else None
-        if target_admin:
-            await db.users.update_one(
-                {"id": target_admin["id"]},
-                {"$set": {
-                    "password": hash_password(new_owner_password),
-                    "password_vault": encrypt_plain_password(new_owner_password),
-                    "must_change_password": False,
-                }}
-            )
-            logger.info(f"🔑 owner password updated for tenant={tenant_id} user={target_admin['id']}")
+    if new_owner_password and target_admin:
+        _h = hash_password(new_owner_password)
+        await db.users.update_one(
+            {"id": target_admin["id"]},
+            {"$set": {
+                "password": _h,
+                "password_hash": _h,
+                "password_vault": encrypt_plain_password(new_owner_password),
+                "must_change_password": False,
+            }}
+        )
+        logger.info(f"🔑 owner password updated for tenant={tenant_id} user={target_admin['id']}")
     
     # معالجة تمديد الاشتراك
     extend_months = updates.get("extend_months", 0)
@@ -944,14 +958,16 @@ async def update_tenant(tenant_id: str, updates: dict, background_tasks: Backgro
         # حساب التاريخ الجديد
         new_end = base_date + timedelta(days=extend_months * 30)
         update_data["subscription_end"] = new_end.isoformat()
+        update_data["expires_at"] = new_end.isoformat()
         logger.info(f"✅ تم تمديد اشتراك {tenant.get('name')} بـ {extend_months} شهر. ينتهي في: {new_end}")
     
     # التحقق من تغيير البريد الإلكتروني
     email_changed = False
     new_email = updates.get("owner_email")
-    if new_email and new_email != tenant.get("owner_email"):
-        # التحقق من عدم استخدام البريد من قبل
-        existing = await db.users.find_one({"email": new_email})
+    if new_email and new_email != (tenant.get("owner_email") or "").strip().lower():
+        # التحقق من عدم استخدام البريد من قبل (بلا حساسية لحالة الأحرف) لحساب غير المالك نفسه
+        existing = await db.users.find_one({"email": {"$regex": f"^\\s*{re.escape(new_email)}\\s*$", "$options": "i"},
+                                            "id": {"$ne": (target_admin or {}).get("id")}})
         if existing:
             raise HTTPException(status_code=400, detail="البريد الإلكتروني مستخدم من قبل")
         email_changed = True
@@ -1027,28 +1043,28 @@ async def update_tenant(tenant_id: str, updates: dict, background_tasks: Backgro
     
     # تحديث بيانات المستخدم الأدمن إذا تم تغيير البريد أو الاسم أو الهاتف
     admin_update = {}
-    if new_email and email_changed:
+    if new_email and (email_changed or (target_admin and target_admin.get("email") != new_email)):
         admin_update["email"] = new_email
     if updates.get("owner_name"):
         admin_update["full_name"] = updates.get("owner_name")
     if updates.get("owner_phone"):
         admin_update["phone"] = updates.get("owner_phone")  # 🔄 يُنقَل هاتف المالك من التينانت للـuser
+    if update_data.get("slug"):
+        admin_update["username"] = f"{update_data['slug']}_admin"
     
-    if admin_update:
-        await db.users.update_one(
-            {"tenant_id": tenant_id, "role": UserRole.ADMIN},
-            {"$set": admin_update}
-        )
+    if admin_update and target_admin:
+        await db.users.update_one({"id": target_admin["id"]}, {"$set": admin_update})
     
     # إرسال بريد إلكتروني إذا طُلب ذلك
     if updates.get("send_welcome_email"):
-        admin = await db.users.find_one({"tenant_id": tenant_id, "role": UserRole.ADMIN}, {"_id": 0})
+        admin = await db.users.find_one({"id": (target_admin or {}).get("id")}, {"_id": 0}) if target_admin else None
         if admin:
-            # إعادة تعيين كلمة مرور مؤقتة للإرسال
-            temp_password = updates.get("temp_password") or f"{tenant.get('slug')}123"
+            # كلمة المرور المُرسَلة = التي حدّدها المالك في الفورم إن وُجدت (لا نستبدلها بكلمة مؤقتة)
+            temp_password = new_owner_password or (updates.get("temp_password") or "").strip() or f"{tenant.get('slug')}123"
+            _h = hash_password(temp_password)
             await db.users.update_one(
                 {"id": admin["id"]},
-                {"$set": {"password": hash_password(temp_password),
+                {"$set": {"password": _h, "password_hash": _h,
                           "password_vault": encrypt_plain_password(temp_password)}}
             )
             

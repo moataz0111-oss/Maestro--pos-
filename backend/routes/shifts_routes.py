@@ -2155,7 +2155,7 @@ async def close_cash_register(close_data: CashRegisterClose, current_user: dict 
                 manager = await db.users.find_one({"email": m_email}, {"_id": 0})
                 if manager:
                     m_role = manager.get("role", "")
-                    m_hash = manager.get("password_hash", manager.get("password", ""))
+                    m_hash = manager.get("password") or manager.get("password_hash") or ""
                     same_tenant = (not tenant_id) or manager.get("tenant_id") == tenant_id
                     if m_role in ["admin", "general_manager", "super_admin", "manager", "branch_manager"] \
                             and (same_tenant or m_role == "super_admin") \

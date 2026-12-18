@@ -35,6 +35,23 @@ _DUMMY_PHONE_PATTERNS = [
 ]
 
 
+def normalize_phone(phone: str) -> str:
+    """يحوّل أي صيغة إلى +رمز_الدولة+الرقم. بلا رمز دولة → العراق (+964)."""
+    raw = str(phone or "").strip()
+    d = "".join(c for c in raw if c.isdigit())
+    if not d:
+        return raw
+    if raw.startswith("+"):
+        return "+" + d
+    if d.startswith("00"):
+        return "+" + d[2:]
+    if d.startswith("0"):
+        return "+964" + d.lstrip("0")
+    if len(d) <= 10:
+        return "+964" + d
+    return "+" + d
+
+
 def is_dummy_phone(phone: str) -> bool:
     """يتحقق هل الرقم تجريبي/وهمي — يمنع إرسال رسائل عليه."""
     if not phone:
@@ -111,6 +128,7 @@ async def send_message(phone: str, message: str, purpose: str = "other", tenant_
         await _log_message(phone, message, purpose, ok=False,
                             error="dummy_phone_blocked", tenant_id=tenant_id, sent_by=sent_by)
         return False, "dummy_phone_blocked"
+    phone = normalize_phone(phone)
     
     ok, err = False, None
     # 1) القالب الموحّد: header → separator → سطر المشروع → title → content → footer

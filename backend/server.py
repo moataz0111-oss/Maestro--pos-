@@ -3574,6 +3574,34 @@ async def trust_device(subject_type: str, subject_id: str, device_id: str, ip: s
         upsert=True,
     )
 
+def tenant_expiry(tenant: dict):
+    """أبعد تاريخ انتهاء بين expires_at و subscription_end (aware UTC) أو None."""
+    dates = []
+    for k in ("expires_at", "subscription_end"):
+        v = tenant.get(k)
+        if not v:
+            continue
+        try:
+            d = v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+        except ValueError:
+            continue
+        dates.append(d if d.tzinfo else d.replace(tzinfo=timezone.utc))
+    return max(dates) if dates else None
+
+
+async def find_user_by_login(identifier: str):
+    """يبحث بالبريد (بلا حساسية لحالة الأحرف والمسافات) ثم باسم المستخدم."""
+    ident = (identifier or "").strip()
+    if not ident:
+        return None
+    user = await db.users.find_one({"email": ident}, {"_id": 0})
+    if not user:
+        user = await db.users.find_one({"email": {"$regex": f"^\\s*{re.escape(ident)}\\s*$", "$options": "i"}}, {"_id": 0})
+    if not user:
+        user = await db.users.find_one({"username": {"$regex": f"^{re.escape(ident)}$", "$options": "i"}}, {"_id": 0})
+    return user
+
+
 async def _phone_to_e164(phone: str, default_country: str = "IQ") -> str:
     """تحويل رقم محلي إلى صيغة E.164 حسب رمز الدولة (IQ افتراضياً، SA/AE/EG/... مدعومة).
     
@@ -3602,6 +3630,9 @@ async def _phone_to_e164(phone: str, default_country: str = "IQ") -> str:
     prefix_digits = country_prefix.lstrip("+")
     if p.startswith(prefix_digits):
         return "+" + p
+    # رقم محلي بلا صفر ولا رمز دولة (مثل 7823388333) → رمز الدولة الافتراضية
+    if len(p) <= 10:
+        return country_prefix + p
     return "+" + p
 
 async def start_2fa_verification(subject_type, subject_id, subject_name, tenant_id,
@@ -4073,16 +4104,18 @@ async def register(user: UserCreate, current_user: dict = Depends(get_current_us
 @api_router.post("/auth/login")
 async def login(credentials: UserLogin, request: Request, response: Response):
     _ip = _client_ip(request)
-    _lockkey = f"login:{_ip}:{credentials.email}"
+    credentials.email = (credentials.email or "").strip()
+    _lockkey = f"login:{_ip}:{credentials.email.lower()}"
     await check_login_lock(_lockkey)
-    user = await db.users.find_one({"email": credentials.email}, {"_id": 0})
+    user = await find_user_by_login(credentials.email)
     
     if not user:
         await record_login_fail(_lockkey, ip=_ip, request=request)
         await record_audit("auth.login.failed", request, details={"email": credentials.email, "reason": "user_not_found"}, status=401)
         raise HTTPException(status_code=401, detail="بيانات الدخول غير صحيحة")
     
-    stored_hash = user.get("password_hash", user.get("password", ""))
+    # الحقل password هو المرجع الوحيد المحدَّث في كل مسارات التعديل — password_hash احتياطي للحسابات القديمة
+    stored_hash = user.get("password") or user.get("password_hash") or ""
     
     if not verify_password(credentials.password, stored_hash):
         await record_login_fail(_lockkey, ip=_ip, request=request)
@@ -4126,18 +4159,13 @@ async def login(credentials: UserLogin, request: Request, response: Response):
                     detail="حساب المطعم معطل - يرجى التواصل مع الدعم الفني"
                 )
             
-            # فحص تاريخ انتهاء الاشتراك
-            expires_at = tenant.get("expires_at")
-            if expires_at:
-                try:
-                    expiry_date = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
-                    if datetime.now(timezone.utc) > expiry_date:
-                        raise HTTPException(
-                            status_code=403, 
-                            detail="انتهى اشتراك المطعم - يرجى التجديد للاستمرار"
-                        )
-                except ValueError:
-                    pass  # تجاهل إذا كان التاريخ غير صالح
+            # فحص انتهاء الاشتراك: يُعتمد أبعد تاريخ بين expires_at و subscription_end (تعديل التاريخ يسري فوراً)
+            expiry_date = tenant_expiry(tenant)
+            if expiry_date and datetime.now(timezone.utc) > expiry_date:
+                raise HTTPException(
+                    status_code=403,
+                    detail="انتهى اشتراك المطعم - يرجى التجديد للاستمرار"
+                )
     
     # إزالة كلمة المرور من الاستجابة
     if "password" in user:
@@ -4817,6 +4845,12 @@ async def update_user(user_id: str, update: UserUpdate, current_user: dict = Dep
     
     await _project_admin_guard(current_user, user)
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
+    if update_data.get("email"):
+        update_data["email"] = str(update_data["email"]).strip().lower()
+    if update_data.get("username"):
+        update_data["username"] = update_data["username"].strip()
+    if "phone" in update_data:
+        update_data["phone"] = await _phone_to_e164(update_data["phone"]) if (update_data["phone"] or "").strip() else ""
     if current_user.get("is_project_admin"):
         update_data.pop("project_id", None)
         if update_data.get("branch_id") and await _branch_project_id(update_data["branch_id"], user.get("tenant_id")) != current_user.get("project_id"):
@@ -4959,11 +4993,14 @@ async def update_user(user_id: str, update: UserUpdate, current_user: dict = Dep
             raise HTTPException(status_code=400, detail="اسم المستخدم مستخدم بالفعل")
     
     if update_data:
-        # 🔑 لو password ضمن التعديل → حدّث password_vault معه (لضمان أن زر الترحيب يُرسل آخر تحديث)
-        if "password" in update_data and update_data["password"]:
-            plain_pw = update_data["password"]
-            update_data["password"] = hash_password(plain_pw)
-            update_data["password_vault"] = encrypt_plain_password(plain_pw)
+        # 🔑 لو password ضمن التعديل → حدّث password_hash و password_vault معه
+        plain_pw = (update_data.pop("password", None) or "").strip()
+        if plain_pw:
+            validate_password_strength(plain_pw)
+            _h = hash_password(plain_pw)
+            update_data.update({"password": _h, "password_hash": _h,
+                                "password_vault": encrypt_plain_password(plain_pw),
+                                "must_change_password": False})
         await db.users.update_one({"id": user_id}, {"$set": update_data})
     
     # 🔄 مزامنة تلقائية: عند تعديل tenant admin بياناته الشخصية، تنعكس على مستند تينانته
@@ -5110,7 +5147,9 @@ async def create_user(user: UserCreate, request: Request, current_user: dict = D
         raise HTTPException(status_code=403, detail="غير مصرح بإنشاء حساب مالك مشروع — تواصل مع مالك النظام")
     
     # التحقق من عدم وجود المستخدم
-    existing = await db.users.find_one({"$or": [{"email": user.email}, {"username": user.username}]})
+    user.email = str(user.email).strip().lower()
+    user.username = (user.username or "").strip()
+    existing = await db.users.find_one({"$or": [{"email": {"$regex": f"^{re.escape(user.email)}$", "$options": "i"}}, {"username": user.username}]})
     if existing:
         raise HTTPException(status_code=400, detail="المستخدم موجود بالفعل")
     validate_password_strength(user.password)
@@ -5167,7 +5206,7 @@ async def create_user(user: UserCreate, request: Request, current_user: dict = D
         "branch_id": None if user.role in (UserRole.ADMIN, UserRole.GENERAL_MANAGER, UserRole.MANAGER) else user.branch_id,
         **({"project_id": new_user_project_id} if new_user_project_id and user.role != UserRole.ADMIN else {}),
         "permissions": user.permissions,
-        "phone": (user.phone or "").strip(),
+        "phone": (await _phone_to_e164(user.phone)) if (user.phone or "").strip() else "",
         "full_name_en": user.full_name_en,
         "tenant_id": tenant_id,  # إضافة tenant_id تلقائياً
         "is_active": True,

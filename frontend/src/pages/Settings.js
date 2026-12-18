@@ -1541,7 +1541,14 @@ export default function Settings() {
     }
     
     try {
-      await axios.put(`${API}/users/${u.id}/reset-password`, { new_password: newPassword });
+      const r = await axios.put(`${API}/users/${u.id}/reset-password`, { new_password: newPassword });
+      if (r.status === 202 && r.data?.otp_required) {
+        const code = prompt(t('أدخل رمز التحقق المُرسَل إليك لتأكيد تغيير كلمة المرور'), '');
+        if (!code) { toast.error(t('لم يتم تغيير كلمة المرور')); return; }
+        await axios.put(`${API}/users/${u.id}/reset-password`, {
+          new_password: newPassword, otp_challenge_id: r.data.otp_challenge_id, otp_code: code.trim(),
+        });
+      }
       toast.success(t('تم تغيير كلمة المرور للمستخدم') + ` ${u.full_name}`);
     } catch (error) {
       showApiError(error, t('فشل في حفظ البيانات'));
@@ -1923,7 +1930,8 @@ export default function Settings() {
   const handleUpdateUser = async (e) => {
     e.preventDefault();
     try {
-      // تحديث بيانات المستخدم
+      // تحديث بيانات المستخدم + كلمة المرور الجديدة (إن أُدخلت) في طلب واحد — تسري فوراً
+      const _newPw = (editUserForm.new_password || '').trim();
       await axios.put(`${API}/users/${editUserForm.id}`, {
         username: editUserForm.username,
         email: editUserForm.email,
@@ -1934,18 +1942,10 @@ export default function Settings() {
         permissions: editUserForm.permissions,
         phone: editUserForm.phone || '',
         is_active: editUserForm.is_active,
+        ...(_newPw ? { password: _newPw } : {}),
         ...(enterpriseEnabled ? { project_id: editUserForm.project_id || '' } : {}),
       });
-      
-      // تغيير كلمة المرور إذا تم إدخالها
-      if (editUserForm.new_password && editUserForm.new_password.length >= 4) {
-        await axios.put(`${API}/users/${editUserForm.id}/reset-password`, {
-          new_password: editUserForm.new_password
-        });
-        toast.success(t('تم تحديث المستخدم وكلمة المرور'));
-      } else {
-        toast.success(t('تم تحديث المستخدم'));
-      }
+      toast.success(_newPw ? t('تم تحديث المستخدم وكلمة المرور') : t('تم تحديث المستخدم'));
       
       setEditUserDialogOpen(false);
       setEditUserForm(null);

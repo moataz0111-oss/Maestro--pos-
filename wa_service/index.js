@@ -8,13 +8,14 @@ const pino = require('pino');
 const QRCode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  makeCacheableSignalKeyStore,
-} = require('@whiskeysockets/baileys');
+// Baileys 7.x (ESM) — يُحمَّل ديناميكياً. الإصدار 6.x كان يفشل بـ bad-request مع الأرقام الجديدة
+let makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore;
+async function loadBaileys() {
+  if (makeWASocket) return;
+  const B = await import('@whiskeysockets/baileys');
+  makeWASocket = B.makeWASocket || B.default?.default || B.default;
+  ({ useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore } = B);
+}
 
 const PORT = process.env.WA_SERVICE_PORT || 3002;
 const HOST = process.env.WA_SERVICE_HOST || '127.0.0.1';
@@ -131,6 +132,7 @@ async function startSock() {
   if (starting) return;
   starting = true;
   try {
+    await loadBaileys();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
     sock = makeWASocket({
@@ -141,12 +143,10 @@ async function startSock() {
         keys: makeCacheableSignalKeyStore(state.keys, logger),
       },
       logger,
-      printQRInTerminal: false,
       browser: ['Maestro EGP', 'Chrome', '1.0.0'],
       markOnlineOnConnect: false,
       // ⚡ لا تزامن تاريخ الرسائل القديمة — نحن نرسل فقط
       syncFullHistory: false,
-      shouldSyncHistoryMessage: () => false,
       // 🔑 الحل الحاسم لـ "Waiting for this message":
       //    Baileys يستدعي هذه الدالة عندما يُطلب منه إعادة إرسال رسالة فشلت
       //    عند المستقبِل. نُرجع نص الرسالة من الذاكرة ليعيد تشفيرها وإرسالها.
@@ -238,17 +238,18 @@ app.post('/send', auth, async (req, res) => {
     if (!phone || !message) return res.status(400).json({ ok: false, error: 'phone_and_message_required' });
     if (!connected || !sock) return res.status(503).json({ ok: false, error: 'not_connected' });
     const digits = String(phone).replace(/[^0-9]/g, '');
-    const jid = `${digits}@s.whatsapp.net`;
+    let jid = `${digits}@s.whatsapp.net`;
     // تحقق أن الرقم مسجّل في واتساب
     let exists = true;
     try {
       const r = await sock.onWhatsApp(jid);
       exists = Array.isArray(r) && r.length > 0 && r[0]?.exists;
+      if (exists && r[0]?.jid) jid = r[0].jid;
     } catch (e) { /* تجاهل الفحص وحاول الإرسال */ }
     if (!exists) return res.status(422).json({ ok: false, error: 'not_on_whatsapp' });
     // v2 Feb 2026: assertSessions قبل الإرسال — يُجبر Baileys على بناء جلسة Signal
     //   جديدة إذا كانت الحالية تالفة. هذا يحل "Waiting for this message" للرسائل الجديدة.
-    try { await sock.assertSessions([jid], true); } catch (_) {}
+    try { await sock.assertSessions([jid], false); } catch (_) {}
     const content = { text: message };
     const sent = await sock.sendMessage(jid, content);
     // 🔑 حفظ الرسالة في الذاكرة لإعادة الإرسال عند فشل فك التشفير عند المستقبِل
@@ -269,16 +270,17 @@ app.post('/send-media', auth, async (req, res) => {
     if (!phone || !image_b64) return res.status(400).json({ ok: false, error: 'phone_and_image_required' });
     if (!connected || !sock) return res.status(503).json({ ok: false, error: 'not_connected' });
     const digits = String(phone).replace(/[^0-9]/g, '');
-    const jid = `${digits}@s.whatsapp.net`;
+    let jid = `${digits}@s.whatsapp.net`;
     let exists = true;
     try {
       const r = await sock.onWhatsApp(jid);
       exists = Array.isArray(r) && r.length > 0 && r[0]?.exists;
+      if (exists && r[0]?.jid) jid = r[0].jid;
     } catch (e) { /* ignore */ }
     if (!exists) return res.status(422).json({ ok: false, error: 'not_on_whatsapp' });
     const imgBuffer = Buffer.from(image_b64, 'base64');
     // v2 Feb 2026: assertSessions قبل الإرسال — يُصلح جلسة Signal التالفة
-    try { await sock.assertSessions([jid], true); } catch (_) {}
+    try { await sock.assertSessions([jid], false); } catch (_) {}
     const content = { image: imgBuffer, caption: caption || '' };
     const sent = await sock.sendMessage(jid, content);
     // 🔑 حفظ الرسالة لإعادة الإرسال عند فشل فك التشفير

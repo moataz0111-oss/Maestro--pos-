@@ -313,9 +313,10 @@ export const AuthProvider = ({ children }) => {
           console.log('⚠️ فشل الاتصال - محاولة تسجيل الدخول Offline...');
           return await offlineLogin(email, password);
         }
+        const _d = error.response?.data?.detail;
         return { 
           success: false, 
-          error: error.response?.data?.detail || 'فشل تسجيل الدخول' 
+          error: (typeof _d === 'string' && _d) || `تعذّر تسجيل الدخول (رمز ${error.response.status}) — حاول مرة أخرى`
         };
       }
     } else {

@@ -72,7 +72,7 @@ async def login(credentials: UserLogin):
     if not user:
         raise HTTPException(status_code=401, detail="بيانات الدخول غير صحيحة")
     
-    stored_hash = user.get("password_hash", user.get("password", ""))
+    stored_hash = user.get("password") or user.get("password_hash") or ""
     
     if not verify_password(credentials.password, stored_hash):
         raise HTTPException(status_code=401, detail="بيانات الدخول غير صحيحة")
