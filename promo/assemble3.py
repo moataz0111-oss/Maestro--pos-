@@ -80,8 +80,8 @@ def still(img, W, H, dur, kind):
 
 def sfx(kind, dur):
     if kind == "phone":
-        return (f"aevalsrc='0.35*sin(2*PI*1320*t)*sin(2*PI*1760*t)*(mod(t,1)<0.45)*(mod(t*8,1)<0.6)"
-                f"+0.25*sin(2*PI*150*t)*(mod(t,1)<0.45)':s=48000:d={dur}")
+        return (f"aevalsrc='0.35*sin(2*PI*1320*t)*sin(2*PI*1760*t)*lt(mod(t,1),0.45)*lt(mod(t*8,1),0.6)"
+                f"+0.25*sin(2*PI*150*t)*lt(mod(t,1),0.45)':s=48000:d={dur}")
     if kind == "pillar_cracked":
         return f"anoisesrc=c=brown:a=0.25:d={dur}:r=48000,lowpass=f=180,volume=0.6"
     return f"anoisesrc=c=brown:a=0.9:d={dur}:r=48000,lowpass=f=400,afade=t=out:st=0.3:d={dur-0.3},volume=1.4"
@@ -108,7 +108,7 @@ def build(lang, ar):
     segs.append(out)
 
     for i in range(8):
-        pres = f"{D}/clips3/p_{lang}_9x16_{i}.mp4"
+        pres = f"{D}/clips4/p_{lang}_9x16_{i}.mp4"
         plan = PLAN.get(i, [("p", None, 8)])
         inputs, fl, t, extra_audio = ["-i", pres], "", 0.0, None
         for k, (kd, src, dur) in enumerate(plan):
